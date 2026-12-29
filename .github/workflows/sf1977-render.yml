@@ -1,0 +1,77 @@
+name: sf1977-render
+
+on:
+  push:
+    branches:
+      - 'run/sf1977-*'
+    paths:
+      - 'sf1977/**'
+
+permissions:
+  contents: write
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: |
+          pip install --no-cache-dir numpy opencv-python-headless pillow
+      - name: Decode input image
+        run: |
+          base64 -d sf1977/image.png.b64 > sf1977/image.png
+      - name: Render shard ${{ matrix.shard }}
+        run: |
+          PAD=$(printf "%02d" ${{ matrix.shard }})
+          python3 sf1977/render.py \
+            --image sf1977/image.png \
+            --shard ${{ matrix.shard }} \
+            --shards 12 \
+            --out "shard_${PAD}.mp4"
+          ls -lh "shard_${PAD}.mp4"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.shard }}
+          path: shard_*.mp4
+          retention-days: 3
+
+  assemble:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: shards
+      - name: Assemble final animation.mp4
+        run: |
+          find shards -name 'shard_*.mp4' | sort | awk '{print "file \x27" $0 "\x27"}' > list.txt
+          cat list.txt
+          ffmpeg -y -loglevel error -f concat -safe 0 -i list.txt \
+            -c:v libx264 -preset medium -crf 16 -pix_fmt yuv420p \
+            -r 30 -movflags +faststart animation.mp4
+          ffprobe -v error -select_streams v:0 \
+            -show_entries stream=width,height,r_frame_rate,nb_frames,codec_name,pix_fmt \
+            -show_entries format=duration,size \
+            -of default=noprint_wrappers=1 animation.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: animation-mp4
+          path: animation.mp4
+          retention-days: 7
+      - name: Publish release asset for download
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="sf1977-run-${{ github.run_id }}"
+          gh release create "$TAG" animation.mp4 \
+            --title "SF 1977 Render (${{ github.run_id }})" \
+            --notes "Automated parallel shard render for sf1977 animation." \
+            --prerelease
