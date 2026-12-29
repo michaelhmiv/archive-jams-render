@@ -1,0 +1,86 @@
+name: render
+
+on:
+  workflow_dispatch:
+    inputs:
+      plates:
+        description: "Comma-separated URLs of plate PNGs, in arc order"
+        required: true
+        type: string
+      config:
+        description: "Render config JSON (fps, totalFrames, fades, chases, glows, toggles)"
+        required: true
+        type: string
+      shards:
+        description: "Number of parallel shard jobs"
+        required: true
+        type: string
+        default: "6"
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      per: ${{ steps.plan.outputs.per }}
+      total: ${{ steps.plan.outputs.total }}
+    steps:
+      - id: plan
+        run: |
+          node -e '
+            const cfg = JSON.parse(process.argv[1]);
+            const shards = parseInt(process.argv[2], 10);
+            const total = cfg.totalFrames;
+            const per = Math.ceil(total / shards);
+            const idx = [];
+            for (let s = 0; s * per < total; s++) idx.push(s);
+            console.log("matrix=" + JSON.stringify({ shard: idx }));
+            console.log("per=" + per);
+            console.log("total=" + total);
+          ' '${{ inputs.config }}' '${{ inputs.shards }}' >> "$GITHUB_OUTPUT"
+
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install renderer
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install --only-shell chromium
+      - name: Download plates
+        run: |
+          mkdir -p plates_dl
+          IFS=',' read -ra URLS <<< "${{ inputs.plates }}"
+          i=0
+          for u in "${URLS[@]}"; do
+            curl -fsSL "$u" -o "plates_dl/plate${i}.png"
+            i=$((i+1))
+          done
+          ls -la plates_dl
+          echo "PLATES=$(ls plates_dl/plate*.png | sort | paste -sd, -)" >> "$GITHUB_ENV"
+      - name: Write config
+        run: |
+          cat > config.json <<'JSONEOF'
+          ${{ inputs.config }}
+          JSONEOF
+          cat config.json
+      - name: Render shard
+        run: |
+          START=$(( ${{ matrix.shard }} * ${{ needs.plan.outputs.per }} ))
+          END=$(( START + ${{ needs.plan.outputs.per }} ))
+          TOTAL=${{ needs.plan.outputs.total }}
+          if [ "$END" -gt "$TOTAL" ]; then END=$TOTAL; fi
+          echo "Shard ${{ matrix.shard }}: frames $START..$END"
+          node render.cjs --config config.json --plates "$PLATES" --start "$START" --end "$END" --out frames
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frames-${{ matrix.shard }}
+          path: frames/
+          retention-days: 3

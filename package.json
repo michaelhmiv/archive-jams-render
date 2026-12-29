@@ -1,0 +1,9 @@
+{
+  "name": "archive-jams-render",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Sharded WebGL frame renderer for Archive Jams living-slideshow reels",
+  "dependencies": {
+    "playwright": "^1.49.0"
+  }
+}
