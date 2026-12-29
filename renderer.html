@@ -84,23 +84,21 @@ void main(){
   float t = uTime;
   vec2 uv = vUv;
   vec2 q = vec2(uv.x*0.5625, uv.y);
-  // ---- plate blend: cumulative fades
-  float act = 0.0;
-  float ws[4];
-  for (int i = 0; i < 4; i++){
-    float c = uFades[i].x, w = max(uFades[i].y, 0.001);
-    float wi = (float(i) < uPlateCount - 1.0) ? smoothstep(c - w*0.5, c + w*0.5, t) : 0.0;
-    ws[i] = wi;
-    act += wi*(1.0-wi);
-  }
+  // ---- plate blend: cumulative fades (unrolled: sampler arrays need constant indices)
+  float w0 = 0.0, w1v = 0.0, w2v = 0.0, w3v = 0.0;
+  if (uPlateCount > 1.5) w0  = smoothstep(uFades[0].x - uFades[0].y*0.5, uFades[0].x + uFades[0].y*0.5, t);
+  if (uPlateCount > 2.5) w1v = smoothstep(uFades[1].x - uFades[1].y*0.5, uFades[1].x + uFades[1].y*0.5, t);
+  if (uPlateCount > 3.5) w2v = smoothstep(uFades[2].x - uFades[2].y*0.5, uFades[2].x + uFades[2].y*0.5, t);
+  if (uPlateCount > 4.5) w3v = smoothstep(uFades[3].x - uFades[3].y*0.5, uFades[3].x + uFades[3].y*0.5, t);
+  float act = w0*(1.0-w0) + w1v*(1.0-w1v) + w2v*(1.0-w2v) + w3v*(1.0-w3v);
   vec2 wuv = uv + (vec2(fbm(uv*3.0 + vec2(t*0.05, 0.0)), fbm(uv*3.0 + 7.3 - t*0.04)) - 0.5) * (act*0.055);
   float streetM = smoothstep(0.50, 0.62, uv.x) * smoothstep(0.32, 0.18, uv.y) * uStreetShimmer;
   wuv.x += sin(uv.y*260.0 + t*2.4 + uv.x*8.0) * 0.0011 * streetM;
   vec3 col = texture(uPlates[0], wuv).rgb;
-  for (int i = 1; i < 5; i++){
-    if (float(i) >= uPlateCount) break;
-    col = mix(col, texture(uPlates[i], wuv).rgb, ws[i-1]);
-  }
+  if (uPlateCount > 1.5) col = mix(col, texture(uPlates[1], wuv).rgb, w0);
+  if (uPlateCount > 2.5) col = mix(col, texture(uPlates[2], wuv).rgb, w1v);
+  if (uPlateCount > 3.5) col = mix(col, texture(uPlates[3], wuv).rgb, w2v);
+  if (uPlateCount > 4.5) col = mix(col, texture(uPlates[4], wuv).rgb, w3v);
   col = pow(col, vec3(1.6)) * 1.15;
   float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
   // ---- warm twinkle + flares
@@ -124,7 +122,7 @@ void main(){
   float star = step(0.996, sh) * pow(0.5 + 0.5*sin(t*1.7 + sh*40.0), 8.0) * smoothstep(0.30, 0.02, sd);
   col += vec3(0.85, 0.92, 1.0) * star * skyM * 0.45 * uStars;
   // ---- shooting stars (gated by first fade's arrival)
-  float cosmic = ws[0];
+  float cosmic = w0;
   float cyc = (t - 9.0) / 7.0;
   float s = fract(cyc);
   if (uShooting > 0.5 && t > 9.0 && s < 0.16){
