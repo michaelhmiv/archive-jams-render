@@ -16,6 +16,26 @@ on:
         required: true
         type: string
         default: "6"
+      assemble:
+        description: "Also composite the final MP4 in Actions (true/false)"
+        required: false
+        type: string
+        default: "false"
+      cassette_url:
+        description: "URL of the cassette overlay PNG (for assemble)"
+        required: false
+        type: string
+        default: ""
+      spool_url:
+        description: "URL of the spool PNG (for assemble)"
+        required: false
+        type: string
+        default: ""
+      audio_url:
+        description: "URL of the clip audio WAV (for assemble)"
+        required: false
+        type: string
+        default: ""
 
 jobs:
   plan:
@@ -83,4 +103,40 @@ jobs:
         with:
           name: frames-${{ matrix.shard }}
           path: frames/
+          retention-days: 3
+
+  assemble:
+    needs: render
+    if: inputs.assemble == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Collect frames and assets
+        run: |
+          mkdir -p frames
+          find artifacts -name 'f*.png' -exec cp {} frames/ \;
+          echo "frames: $(ls frames | wc -l)"
+          curl -fsSL "${{ inputs.cassette_url }}" -o cassette.png
+          curl -fsSL "${{ inputs.spool_url }}" -o spool.png
+          curl -fsSL "${{ inputs.audio_url }}" -o audio.wav
+      - name: Ensure ffmpeg
+        run: which ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+      - name: Composite
+        run: |
+          DUR=$(node -e 'const c=JSON.parse(process.argv[1]); console.log(c.totalFrames/(c.fps||30))' '${{ inputs.config }}')
+          echo "duration: $DUR"
+          ffmpeg -y -loglevel error -framerate 30 -i frames/f%04d.png -i cassette.png \
+            -loop 1 -framerate 30 -t "$DUR" -i spool.png \
+            -loop 1 -framerate 30 -t "$DUR" -i spool.png \
+            -i audio.wav \
+            -filter_complex "[1:v]scale=929:-1[cass];[2:v]format=rgba,scale=108:108,rotate='0.8*t':ow=108:oh=108:c=none[s1];[3:v]format=rgba,scale=108:108,rotate='1.25*t':ow=108:oh=108:c=none[s2];[0:v][cass]overlay=75:1272[v1];[v1][s1]overlay=284:1694[v2];[v2][s2]overlay=695:1683[vout]" \
+            -map "[vout]" -map 4:a -t "$DUR" -c:v libx264 -pix_fmt yuv420p -r 30 \
+            -c:a aac -b:a 160k -movflags +faststart out.mp4
+          ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1 out.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: final-reel
+          path: out.mp4
           retention-days: 3
