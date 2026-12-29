@@ -442,7 +442,8 @@ class SF1977Scene:
         car_h = car_w * 1.32
         y_top = y_wheel - car_h
 
-        fog_veil = smoothstep(1680.0, 1320.0, y_wheel)
+        # Correct monotonic fog veil: 1.0 far in distance (y<=1320), 0.0 close in foreground (y>=1680)!
+        fog_veil = 1.0 - smoothstep(1320.0, 1680.0, y_wheel)
         appear = smoothstep(51.0, 53.0, t)
 
         lamp_x = cx - car_w * 0.03

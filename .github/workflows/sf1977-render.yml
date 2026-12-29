@@ -57,7 +57,9 @@ jobs:
         run: which ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
       - name: Assemble final animation.mp4
         run: |
-          find shards -name 'shard_*.mp4' | sort | awk '{print "file \x27" $0 "\x27"}' > list.txt
+          mkdir -p flat
+          find shards -name 'shard_*.mp4' -exec cp {} flat/ \;
+          LC_ALL=C ls flat/shard_*.mp4 | sort | awk '{print "file \x27" $0 "\x27"}' > list.txt
           cat list.txt
           ffmpeg -y -loglevel error -f concat -safe 0 -i list.txt \
             -c:v libx264 -preset medium -crf 16 -pix_fmt yuv420p \
