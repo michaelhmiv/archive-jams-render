@@ -6,10 +6,17 @@
 // {
 //   plates: <count, textures supplied via setPlates in order>,
 //   fades: [{center, width}, ...]        // one per transition, plates.length - 1
-//   chases: [{a:[x,y], b:[x,y], n, phase}, ...]   // uv coords (x: 0..1 frame width, y: 0..1 from bottom), max 4
-//   glows: [{x, y, r, strength, speed, phase}, ...] // uv coords, warm radial breathers, max 4
+//   chases: [{a:[x,y], b:[x,y], n, phase, ignite?, igniteRate?, reflect?, reflectStrength?}, ...]
+//           // uv coords (x: 0..1 frame width, y: 0..1 from bottom), max 6 segments.
+//           // ignite (s): bulbs light one by one from a[] at igniteRate bulbs/s (omit = always on).
+//           // reflect (uv y): mirror bulbs across that waterline with a stretched shimmer (omit = none).
+//   glows: [{x, y, r, strength, speed, phase, squash?, t0?}, ...] // uv coords, warm radial breathers, max 4; t0 = fade-in start (s)
 //   twinkle: 0..1, flare: 0..1, neonHum: 0..1, snow: 0..1, stars: 0..1,
-//   shootingStars: 0|1, streetShimmer: 0|1
+//   shootingStars: 0|1, streetShimmer: 0|1,
+//   starsRamp: [t0, t1]              // stars fade in across this window
+//   clouds: {y0, y1, strength, speed, env:[t0,t1,t2,t3]}  // drifting wisp layer; env = in [t0,t1], out [t2,t3] (t2 > 1e5 = hold)
+//   fog:    {y0, y1, strength, speed, env:[t0,t1,t2,t3]}  // drifting fog bank, same envelope shape
+//   windows:{rect:[x0,y0,x1,y1], wake:[t0,t1], density}   // windows wink on across the wake window on dark faces in rect
 // }
 const canvas = document.getElementById('c');
 const gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true });
@@ -41,27 +48,53 @@ in vec2 vUv; out vec4 frag;
 uniform sampler2D uPlates[5];
 uniform float uPlateCount;
 uniform vec2 uFades[4];        // center, width per transition
-uniform vec4 uChaseAB[8];      // pairs: a.xy b.xy per segment (q-space), max 4 segments
-uniform vec2 uChaseNP[4];      // count, phase per segment
+uniform vec4 uChaseAB[12];     // pairs: a.xy b.xy per segment (q-space), max 6 segments
+uniform vec2 uChaseNP[6];      // count, phase per segment
+uniform vec4 uChaseIG[6];      // ignite start (s, <-50 = always on), ignite rate (bulbs/s), reflectY (q y, <0 = off), reflect strength
 uniform float uChaseCount;
 uniform vec4 uGlow[4];         // x, y (q-space center), radius, strength
-uniform vec3 uGlowPS[4];       // pulse speed, phase, y-squash
+uniform vec4 uGlowPS[4];       // pulse speed, phase, y-squash, t0 (fade-in start s, <-50 = always on)
 uniform float uGlowCount;
+uniform vec4 uClouds;          // y0, y1, strength, speed
+uniform vec4 uCloudEnv;        // envelope: ramp-in [x,y], ramp-out [z,w] (z > 1e5 = hold)
+uniform vec4 uFog;             // y0, y1, strength, speed
+uniform vec4 uFogEnv;          // envelope, same shape as uCloudEnv
+uniform vec4 uWinRect;         // x0, y0, x1, y1 (uv) — waking-windows region
+uniform vec3 uWinP;            // wake start (s), wake end (s), density 0..1
+uniform vec2 uStarsRamp;       // star fade-in [t0, t1]
 uniform float uTwinkle, uFlare, uNeonHum, uSnowAmt, uStars, uShooting, uStreetShimmer;
 uniform float uTime; uniform vec2 uRes;
 ${NOISE}
 
-vec3 chaseSeg(vec2 q, vec2 a, vec2 b, float n, float phase0, float t){
+float envF(vec4 e, float t){
+  float v = smoothstep(e.x, e.y, t);
+  if (e.z < 1e5) v *= 1.0 - smoothstep(e.z, e.w, t);
+  return v;
+}
+
+vec3 chaseSeg(vec2 q, vec2 a, vec2 b, float n, float phase0, float t, vec4 ig){
   vec3 acc = vec3(0.0);
   float dl = segDist(q, a, b);
-  acc += vec3(1.0, 0.72, 0.40) * exp(-dl*dl/0.00010) * 0.13;
+  float segLit = ig.x < -50.0 ? 1.0 : clamp((t - ig.x) * ig.y / max(n, 1.0), 0.0, 1.0);
+  acc += vec3(1.0, 0.72, 0.40) * exp(-dl*dl/0.00010) * 0.05 * segLit;
   for (int i = 0; i < 28; i++){
     if (float(i) >= n) break;
     float fi = float(i);
     vec2 p = mix(a, b, fi/(n-1.0));
     float d = length(q - p);
-    float inten = 0.15 + 0.85*pow(0.5 + 0.5*sin(t*6.0 - fi*0.85 + phase0), 2.0);
-    acc += vec3(1.0, 0.72, 0.40) * (exp(-d*d/0.000014)*1.45 + exp(-d*d/0.00012)*0.12) * inten;
+    float inten = 0.30 + 0.70*pow(0.5 + 0.5*sin(t*6.0 - fi*0.85 + phase0), 3.0);
+    if (ig.x > -50.0){
+      float onAt = ig.x + fi / max(ig.y, 0.05);
+      float lit = smoothstep(onAt, onAt + 0.45, t);
+      float warm = 1.0 + 0.9 * exp(-max(t - onAt, 0.0) * 2.0) * lit;
+      inten *= lit * warm;
+    }
+    acc += vec3(1.0, 0.72, 0.40) * (exp(-d*d/0.000014)*1.25 + exp(-d*d/0.00005)*0.06) * inten;
+    if (ig.z > 0.0 && inten > 0.003){
+      vec2 rp = vec2(p.x + sin(t*2.2 + fi*1.7 + p.y*40.0)*0.0016, 2.0*ig.z - p.y);
+      vec2 dv = (q - rp) * vec2(1.0, 0.38);
+      acc += vec3(1.0, 0.72, 0.40) * exp(-dot(dv, dv)/0.00002) * 0.30 * inten * ig.w;
+    }
   }
   return acc;
 }
@@ -112,6 +145,37 @@ void main(){
   // ---- neon hum
   float neonM = clamp((col.g + col.b - col.r*1.2)*1.4, 0.0, 1.0) * smoothstep(0.30, 0.70, lum);
   col *= 1.0 + neonM * 0.05 * (sin(t*43.0)*0.5 + sin(t*29.0)*0.5) * uNeonHum;
+  // ---- waking windows: cells in the rect light one by one across the wake window, only on dark faces
+  if (uWinP.z > 0.001){
+    float rmx = smoothstep(uWinRect.x - 0.01, uWinRect.x + 0.02, uv.x) * smoothstep(uWinRect.z + 0.01, uWinRect.z - 0.02, uv.x);
+    float rmy = smoothstep(uWinRect.y - 0.01, uWinRect.y + 0.02, uv.y) * smoothstep(uWinRect.w + 0.01, uWinRect.w - 0.02, uv.y);
+    float rmask = rmx * rmy;
+    if (rmask > 0.001){
+      // mask against the RAW plate: windows may only appear where the painting itself is a dark face
+      vec3 pl = texture(uPlates[0], uv).rgb;
+      if (uPlateCount > 1.5) pl = mix(pl, texture(uPlates[1], uv).rgb, w0);
+      float plum = dot(pl, vec3(0.3333));
+      float darkM = smoothstep(0.16, 0.09, plum);
+      if (darkM > 0.001){
+        vec2 grid = vec2(150.0, 190.0);
+        vec2 guv = uv * grid;
+        guv.x += mod(floor(guv.y), 2.0) * 0.5;   // brick offset breaks the lattice
+        vec2 cell = floor(guv);
+        float h1 = hash21(cell + 13.7);
+        float h2 = hash21(cell + 29.3);
+        float h3 = hash21(cell + 47.9);
+        vec2 jit = (vec2(h1, h3) - 0.5) * 0.45;
+        vec2 f = fract(guv) - 0.5 - jit;
+        float wakeT = mix(uWinP.x, uWinP.y, h1);
+        float lit = step(wakeT, t) * step(h2, uWinP.z);
+        float flick = 0.82 + 0.18 * sin(t * 2.7 + h1 * 61.0);
+        float bright = 0.35 + 0.65 * h3;
+        vec2 dd = f * vec2(1.6, 1.1);
+        float win = exp(-dot(dd, dd) * 16.0);
+        col += vec3(1.0, 0.74, 0.42) * win * lit * flick * bright * darkM * rmask * 0.6;
+      }
+    }
+  }
   // ---- star sparkle
   float skyM = smoothstep(0.35, 0.75, uv.y) * smoothstep(0.30, 0.10, lum);
   vec2 sc = floor(uv*vec2(140.0, 250.0));
@@ -120,12 +184,26 @@ void main(){
   vec2 soff = (vec2(hash21(sc+3.1), hash21(sc+5.7)) - 0.5) * 0.7;
   float sd = length(sf - soff);
   float star = step(0.996, sh) * pow(0.5 + 0.5*sin(t*1.7 + sh*40.0), 8.0) * smoothstep(0.30, 0.02, sd);
-  col += vec3(0.85, 0.92, 1.0) * star * skyM * 0.45 * uStars;
+  col += vec3(0.85, 0.92, 1.0) * star * skyM * 0.45 * uStars * smoothstep(uStarsRamp.x, uStarsRamp.y, t);
+  // ---- drifting clouds: soft fbm wisps crossing the sky band, absent from the plate by design
+  if (uClouds.z > 0.001){
+    float ce = envF(uCloudEnv, t) * uClouds.z;
+    if (ce > 0.001){
+      float band = smoothstep(uClouds.x - 0.05, uClouds.x + 0.06, uv.y) * smoothstep(uClouds.y + 0.03, uClouds.y - 0.10, uv.y);
+      vec2 cp = vec2(uv.x * 2.3 + t * 0.0062 * uClouds.w, uv.y * 5.2 - t * 0.0011 * uClouds.w);
+      float cl = fbm(cp);
+      float cl2 = fbm(cp * 2.7 + 4.1 + vec2(t * 0.0025 * uClouds.w, 0.0));
+      float alpha = smoothstep(0.55, 0.85, cl * 0.72 + cl2 * 0.38) * band * ce;
+      vec3 cloudCol = mix(vec3(0.30, 0.36, 0.52), vec3(0.52, 0.56, 0.70), cl2);
+      cloudCol += vec3(1.0, 0.72, 0.42) * 0.10 * smoothstep(0.45, 0.0, uv.y - uClouds.x);
+      col = mix(col, cloudCol, alpha * 0.8);
+    }
+  }
   // ---- shooting stars (gated by first fade's arrival)
   float cosmic = w0;
-  float cyc = (t - 9.0) / 7.0;
+  float cyc = (t - 40.0) / 23.0;
   float s = fract(cyc);
-  if (uShooting > 0.5 && t > 9.0 && s < 0.16){
+  if (uShooting > 0.5 && t > 40.0 && s < 0.16){
     float u = s / 0.16;
     vec2 start = vec2(0.55, 0.545), end = vec2(0.335, 0.435);
     vec2 head = mix(start, end, u);
@@ -135,11 +213,11 @@ void main(){
     col += vec3(0.9, 0.95, 1.0) * exp(-dseg*dseg/0.0000009) * env * cosmic * 1.3;
   }
   // ---- bulb chases
-  for (int sgi = 0; sgi < 4; sgi++){
+  for (int sgi = 0; sgi < 6; sgi++){
     if (float(sgi) >= uChaseCount) break;
     vec2 a = uChaseAB[sgi*2].xy;
     vec2 b = uChaseAB[sgi*2+1].xy;
-    col += chaseSeg(q, a, b, uChaseNP[sgi].x, uChaseNP[sgi].y, t);
+    col += chaseSeg(q, a, b, uChaseNP[sgi].x, uChaseNP[sgi].y, t, uChaseIG[sgi]);
   }
   // ---- breathing warm glows
   for (int gi = 0; gi < 4; gi++){
@@ -149,7 +227,19 @@ void main(){
     vec2 dp = (q - ctr) * vec2(1.0, uGlowPS[gi].z);
     float d2 = dot(dp, dp);
     float pulse = 0.72 + 0.28*sin(t*uGlowPS[gi].x + uGlowPS[gi].y);
-    col += vec3(1.0, 0.72, 0.40) * exp(-d2/(rad*rad)) * str * pulse;
+    float gate = uGlowPS[gi].w < -50.0 ? 1.0 : smoothstep(uGlowPS[gi].w, uGlowPS[gi].w + 3.0, t);
+    col += vec3(1.0, 0.72, 0.40) * exp(-d2/(rad*rad)) * str * pulse * gate;
+  }
+  // ---- fog bank: drifting fbm veil over a mid-frame band, on its own envelope
+  if (uFog.z > 0.001){
+    float fe = envF(uFogEnv, t) * uFog.z;
+    if (fe > 0.001){
+      float band = smoothstep(uFog.x - 0.04, uFog.x + 0.05, uv.y) * smoothstep(uFog.y + 0.02, uFog.y - 0.07, uv.y);
+      vec2 fp = vec2(uv.x * 3.1 + t * 0.0045 * uFog.w, uv.y * 7.0);
+      float fg = fbm(fp) * 0.7 + fbm(fp * 2.3 + 8.4) * 0.4;
+      float alpha = smoothstep(0.38, 0.85, fg) * band * fe;
+      col = mix(col, vec3(0.52, 0.58, 0.72), alpha * 0.8);
+    }
   }
   // ---- snowfall
   if (uSnowAmt > 0.001){
@@ -277,24 +367,40 @@ function applyConfig(L){
     fades.push(f.center, f.width);
   }
   gl.uniform2fv(L('uFades'), fades);
-  const ab = [], np = [];
-  for (let i = 0; i < 4; i++){
+  const ab = [], np = [], ig = [];
+  for (let i = 0; i < 6; i++){
     const s = (c.chases && c.chases[i]) || null;
-    if (s){ ab.push(s.a[0]*ASPECT, s.a[1], 0, 0, s.b[0]*ASPECT, s.b[1], 0, 0); np.push(s.n, s.phase || 0); }
-    else { ab.push(0,0,0,0, 0,0,0,0); np.push(1, 0); }
+    if (s){
+      ab.push(s.a[0]*ASPECT, s.a[1], 0, 0, s.b[0]*ASPECT, s.b[1], 0, 0);
+      np.push(s.n, s.phase || 0);
+      ig.push(s.ignite != null ? s.ignite : -100, s.igniteRate != null ? s.igniteRate : 6,
+              s.reflect != null ? s.reflect : -1, s.reflectStrength != null ? s.reflectStrength : 1);
+    }
+    else { ab.push(0,0,0,0, 0,0,0,0); np.push(1, 0); ig.push(-100, 6, -1, 1); }
   }
   gl.uniform4fv(L('uChaseAB'), ab);
   gl.uniform2fv(L('uChaseNP'), np);
+  gl.uniform4fv(L('uChaseIG'), ig);
   gl.uniform1f(L('uChaseCount'), (c.chases || []).length);
   const gl4 = [], gl3 = [];
   for (let i = 0; i < 4; i++){
     const g = (c.glows && c.glows[i]) || null;
-    if (g){ gl4.push(g.x*ASPECT, g.y, g.r, g.strength); gl3.push(g.speed || 1.0, g.phase || 0, g.squash || 1.0); }
-    else { gl4.push(0,0,0.05,0); gl3.push(1,0,1); }
+    if (g){ gl4.push(g.x*ASPECT, g.y, g.r, g.strength); gl3.push(g.speed || 1.0, g.phase || 0, g.squash || 1.0, g.t0 != null ? g.t0 : -100); }
+    else { gl4.push(0,0,0.05,0); gl3.push(1,0,1,-100); }
   }
   gl.uniform4fv(L('uGlow'), gl4);
-  gl.uniform3fv(L('uGlowPS'), gl3);
+  gl.uniform4fv(L('uGlowPS'), gl3);
   gl.uniform1f(L('uGlowCount'), (c.glows || []).length);
+  const cl = c.clouds || null;
+  gl.uniform4f(L('uClouds'), cl ? cl.y0 : 0, cl ? cl.y1 : 1, cl && cl.strength != null ? cl.strength : 0, cl && cl.speed != null ? cl.speed : 1);
+  gl.uniform4fv(L('uCloudEnv'), cl && cl.env ? cl.env : [0, 0.1, 200000, 200001]);
+  const fg = c.fog || null;
+  gl.uniform4f(L('uFog'), fg ? fg.y0 : 0, fg ? fg.y1 : 1, fg && fg.strength != null ? fg.strength : 0, fg && fg.speed != null ? fg.speed : 1);
+  gl.uniform4fv(L('uFogEnv'), fg && fg.env ? fg.env : [0, 0.1, 200000, 200001]);
+  const wn = c.windows || null;
+  gl.uniform4fv(L('uWinRect'), wn && wn.rect ? wn.rect : [0, 0, 0, 0]);
+  gl.uniform3f(L('uWinP'), wn && wn.wake ? wn.wake[0] : 0, wn && wn.wake ? wn.wake[1] : 1, wn && wn.density != null ? wn.density : 0);
+  gl.uniform2fv(L('uStarsRamp'), c.starsRamp || [0, 0.1]);
   gl.uniform1f(L('uTwinkle'), c.twinkle != null ? c.twinkle : 1);
   gl.uniform1f(L('uFlare'), c.flare != null ? c.flare : 1);
   gl.uniform1f(L('uNeonHum'), c.neonHum != null ? c.neonHum : 1);

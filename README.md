@@ -37,3 +37,18 @@ gh run download   # frames-<shard>/ artifact dirs
 Coordinates are uv (x: 0..1 across frame width, y: 0..1 from bottom).
 `fades[i]` is the transition into plate `i+1`. Chase segments and glow points
 come from the per-show spot evaluation (see the Archive Jams plate pipeline).
+
+Optional layers (all default off; plates should be painted WITHOUT these —
+the code owns the weather and the light):
+
+- Chase `ignite` / `igniteRate`: bulbs light one by one from `a` at
+  igniteRate bulbs/s, with a warm-up flare. `reflect` (uv y waterline) +
+  `reflectStrength`: mirrored, vertically stretched, shimmering reflections
+  gated by the same ignition. Up to 6 chase segments.
+- Glow `t0`: the glow fades in starting at t0 seconds (before that, dark).
+- `clouds` / `fog`: `{y0, y1, strength, speed, env:[t0,t1,t2,t3]}` —
+  drifting fbm layers over a uv band; env ramps in [t0,t1] and out [t2,t3]
+  (t2 > 1e5 = hold forever).
+- `windows`: `{rect:[x0,y0,x1,y1], wake:[t0,t1], density}` — window cells
+  wink on across the wake window, masked to dark faces of the raw plate.
+- `starsRamp`: `[t0, t1]` — stars fade in across the window.
