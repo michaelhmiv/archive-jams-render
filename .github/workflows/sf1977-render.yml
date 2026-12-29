@@ -25,9 +25,11 @@ jobs:
       - name: Install dependencies
         run: |
           pip install --no-cache-dir numpy opencv-python-headless pillow
-      - name: Decode input image
+      - name: Download input plate and verify checksum
         run: |
-          base64 -d sf1977/image.png.b64 > sf1977/image.png
+          URL=$(cat sf1977/image_url.txt | tr -d '\r\n')
+          curl -fsSL "$URL" -o sf1977/image.png
+          echo "0ac59c28e7c04330174eab3056c5ac166f6edd86b8ab8d7fc7e1defb9815108b  sf1977/image.png" | sha256sum -c -
       - name: Render shard ${{ matrix.shard }}
         run: |
           PAD=$(printf "%02d" ${{ matrix.shard }})
@@ -72,6 +74,7 @@ jobs:
         run: |
           TAG="sf1977-run-${{ github.run_id }}"
           gh release create "$TAG" animation.mp4 \
+            --repo "${{ github.repository }}" \
             --title "SF 1977 Render (${{ github.run_id }})" \
-            --notes "Automated parallel shard render for sf1977 animation." \
+            --notes "Automated 12-shard parallel render for sf1977 animation." \
             --prerelease
