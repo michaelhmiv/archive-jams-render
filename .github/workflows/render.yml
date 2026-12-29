@@ -141,10 +141,12 @@ jobs:
           if [ -n '${{ inputs.config }}' ]; then CFG='${{ inputs.config }}'; else CFG=$(cat input/config.json); fi
           DUR=$(node -e 'const c=JSON.parse(process.argv[1]); console.log(c.totalFrames/(c.fps||30))' "$CFG")
           echo "duration: $DUR"
+          read -r S1X S1Y S2X S2Y <<< $(node -e 'const c=JSON.parse(process.argv[1]); const comp=c.composite||{}; const s1=comp.spool1||[284,1694]; const s2=comp.spool2||[695,1683]; console.log(s1[0],s1[1],s2[0],s2[1])' "$CFG")
+          echo "spool overlays: $S1X,$S1Y $S2X,$S2Y"
           ffmpeg -y -loglevel error -framerate 30 -i frames/f%04d.png -i cassette.png \
             -loop 1 -framerate 30 -t "$DUR" -i spool.png \
             -loop 1 -framerate 30 -t "$DUR" -i spool.png \
-            -filter_complex "[1:v]scale=929:-1[cass];[2:v]format=rgba,scale=108:108,rotate='0.8*t':ow=108:oh=108:c=none[s1];[3:v]format=rgba,scale=108:108,rotate='1.25*t':ow=108:oh=108:c=none[s2];[0:v][cass]overlay=75:1272[v1];[v1][s1]overlay=284:1694[v2];[v2][s2]overlay=695:1683[vout]" \
+            -filter_complex "[1:v]scale=929:-1[cass];[2:v]format=rgba,scale=108:108,rotate='0.8*t':ow=108:oh=108:c=none[s1];[3:v]format=rgba,scale=108:108,rotate='1.25*t':ow=108:oh=108:c=none[s2];[0:v][cass]overlay=75:1272[v1];[v1][s1]overlay=$S1X:$S1Y[v2];[v2][s2]overlay=$S2X:$S2Y[vout]" \
             -map "[vout]" -t "$DUR" -c:v libx264 -pix_fmt yuv420p -r 30 \
             -movflags +faststart out.mp4
           ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1 out.mp4
