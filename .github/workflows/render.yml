@@ -4,13 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       plates:
-        description: "Comma-separated URLs of plate PNGs, in arc order"
-        required: true
+        description: "Comma-separated URLs of plate PNGs, in arc order (unused in git-input mode)"
+        required: false
         type: string
+        default: ""
       config:
-        description: "Render config JSON (fps, totalFrames, fades, chases, glows, toggles)"
-        required: true
+        description: "Render config JSON (unused in git-input mode, where input/config.json is read)"
+        required: false
         type: string
+        default: ""
       shards:
         description: "Number of parallel shard jobs"
         required: true
@@ -45,8 +47,10 @@ jobs:
       per: ${{ steps.plan.outputs.per }}
       total: ${{ steps.plan.outputs.total }}
     steps:
+      - uses: actions/checkout@v4
       - id: plan
         run: |
+          if [ -n '${{ inputs.config }}' ]; then CFG='${{ inputs.config }}'; else CFG=$(cat input/config.json); fi
           node -e '
             const cfg = JSON.parse(process.argv[1]);
             const shards = parseInt(process.argv[2], 10);
@@ -57,7 +61,7 @@ jobs:
             console.log("matrix=" + JSON.stringify({ shard: idx }));
             console.log("per=" + per);
             console.log("total=" + total);
-          ' '${{ inputs.config }}' '${{ inputs.shards }}' >> "$GITHUB_OUTPUT"
+          ' "$CFG" '${{ inputs.shards }}' >> "$GITHUB_OUTPUT"
 
   render:
     needs: plan
@@ -74,22 +78,31 @@ jobs:
         run: |
           npm install --no-audit --no-fund
           npx playwright install --only-shell chromium
-      - name: Download plates
+      - name: Get plates
         run: |
-          mkdir -p plates_dl
-          IFS=',' read -ra URLS <<< "${{ inputs.plates }}"
-          i=0
-          for u in "${URLS[@]}"; do
-            curl -fsSL "$u" -o "plates_dl/plate${i}.png"
-            i=$((i+1))
-          done
-          ls -la plates_dl
-          echo "PLATES=$(ls plates_dl/plate*.png | sort | paste -sd, -)" >> "$GITHUB_ENV"
+          if [ -d input/plates ]; then
+            ls -la input/plates
+            echo "PLATES=$(ls input/plates/*.png | sort | paste -sd, -)" >> "$GITHUB_ENV"
+          else
+            mkdir -p plates_dl
+            IFS=',' read -ra URLS <<< "${{ inputs.plates }}"
+            i=0
+            for u in "${URLS[@]}"; do
+              curl -fsSL "$u" -o "plates_dl/plate${i}.png"
+              i=$((i+1))
+            done
+            ls -la plates_dl
+            echo "PLATES=$(ls plates_dl/plate*.png | sort | paste -sd, -)" >> "$GITHUB_ENV"
+          fi
       - name: Write config
         run: |
-          cat > config.json <<'JSONEOF'
+          if [ -n '${{ inputs.config }}' ]; then
+            cat > config.json <<'JSONEOF'
           ${{ inputs.config }}
           JSONEOF
+          else
+            cp input/config.json config.json
+          fi
           cat config.json
       - name: Render shard
         run: |
@@ -110,6 +123,7 @@ jobs:
     if: inputs.assemble == 'true'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -118,22 +132,21 @@ jobs:
           mkdir -p frames
           find artifacts -name 'f*.png' -exec cp {} frames/ \;
           echo "frames: $(ls frames | wc -l)"
-          curl -fsSL "${{ inputs.cassette_url }}" -o cassette.png
-          curl -fsSL "${{ inputs.spool_url }}" -o spool.png
-          curl -fsSL "${{ inputs.audio_url }}" -o audio.wav
+          if [ -f input/cassette.png ]; then cp input/cassette.png cassette.png; else curl -fsSL "${{ inputs.cassette_url }}" -o cassette.png; fi
+          if [ -f input/spool.png ]; then cp input/spool.png spool.png; else curl -fsSL "${{ inputs.spool_url }}" -o spool.png; fi
       - name: Ensure ffmpeg
         run: which ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
-      - name: Composite
+      - name: Composite (silent — audio is muxed locally, never uploaded)
         run: |
-          DUR=$(node -e 'const c=JSON.parse(process.argv[1]); console.log(c.totalFrames/(c.fps||30))' '${{ inputs.config }}')
+          if [ -n '${{ inputs.config }}' ]; then CFG='${{ inputs.config }}'; else CFG=$(cat input/config.json); fi
+          DUR=$(node -e 'const c=JSON.parse(process.argv[1]); console.log(c.totalFrames/(c.fps||30))' "$CFG")
           echo "duration: $DUR"
           ffmpeg -y -loglevel error -framerate 30 -i frames/f%04d.png -i cassette.png \
             -loop 1 -framerate 30 -t "$DUR" -i spool.png \
             -loop 1 -framerate 30 -t "$DUR" -i spool.png \
-            -i audio.wav \
             -filter_complex "[1:v]scale=929:-1[cass];[2:v]format=rgba,scale=108:108,rotate='0.8*t':ow=108:oh=108:c=none[s1];[3:v]format=rgba,scale=108:108,rotate='1.25*t':ow=108:oh=108:c=none[s2];[0:v][cass]overlay=75:1272[v1];[v1][s1]overlay=284:1694[v2];[v2][s2]overlay=695:1683[vout]" \
-            -map "[vout]" -map 4:a -t "$DUR" -c:v libx264 -pix_fmt yuv420p -r 30 \
-            -c:a aac -b:a 160k -movflags +faststart out.mp4
+            -map "[vout]" -t "$DUR" -c:v libx264 -pix_fmt yuv420p -r 30 \
+            -movflags +faststart out.mp4
           ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1 out.mp4
       - uses: actions/upload-artifact@v4
         with:
