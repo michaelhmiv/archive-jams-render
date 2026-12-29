@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - 'run/sf1977-*'
-    paths:
-      - 'sf1977/**'
 
 permissions:
   contents: write
@@ -22,8 +20,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Install dependencies
+      - name: Install dependencies and ffmpeg
         run: |
+          which ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
           pip install --no-cache-dir numpy opencv-python-headless pillow
       - name: Download input plate and verify checksum
         run: |
@@ -52,6 +51,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: shards
+      - name: Ensure ffmpeg
+        run: which ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
       - name: Assemble final animation.mp4
         run: |
           find shards -name 'shard_*.mp4' | sort | awk '{print "file \x27" $0 "\x27"}' > list.txt
